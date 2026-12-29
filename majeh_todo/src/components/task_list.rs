@@ -184,6 +184,7 @@ pub fn parse_bulk_tasks(input: &str, due_date: chrono::NaiveDate, priority: Prio
             notes: String::new(),
             icon: icon.clone(),
             collapsed: false,
+            updated_at: now_timestamp_ms(),
         }
     }).collect();
 
@@ -228,15 +229,45 @@ pub fn add_subtask_recursive(subtasks: &mut Vec<TodoSubtask>, target_id: &str, n
     false
 }
 
+pub fn now_timestamp_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+pub fn merge_tasks(local_tasks: Vec<TodoTask>, cloud_tasks: Vec<TodoTask>) -> Vec<TodoTask> {
+    let mut merged_map = std::collections::HashMap::new();
+    for t in local_tasks {
+        merged_map.insert(t.id.clone(), t);
+    }
+    // Keep whichever version has the newer updated_at timestamp.
+    // On tie (including legacy/untouched tasks with updated_at == 0), cloud wins.
+    for cloud_task in cloud_tasks {
+        match merged_map.get(&cloud_task.id) {
+            Some(local_task) if local_task.updated_at > cloud_task.updated_at => {}
+            _ => {
+                merged_map.insert(cloud_task.id.clone(), cloud_task);
+            }
+        }
+    }
+    let mut merged_tasks: Vec<TodoTask> = merged_map.into_values().collect();
+    merged_tasks.sort_by(|a, b| {
+        b.created_date
+            .cmp(&a.created_date)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    merged_tasks
+}
+
 pub fn add_subtask_to_task(ts: &mut Vec<TodoTask>, task_id: &str, target_id: Option<&str>, new_sub: TodoSubtask) {
     if let Some(t) = ts.iter_mut().find(|x| x.id == task_id) {
-        match target_id {
+        let added = match target_id {
             None => {
                 t.subtasks.push(new_sub);
+                true
             }
-            Some(tid) => {
-                add_subtask_recursive(&mut t.subtasks, tid, new_sub);
-            }
+            Some(tid) => add_subtask_recursive(&mut t.subtasks, tid, new_sub),
+        };
+        if added {
+            t.updated_at = now_timestamp_ms();
         }
     }
 }
@@ -260,10 +291,12 @@ pub fn delete_subtask_from_task(ts: &mut Vec<TodoTask>, task_id: &str, sub_id: &
         let initial_len = t.subtasks.len();
         t.subtasks.retain(|s| s.id != sub_id);
         if t.subtasks.len() < initial_len {
+            t.updated_at = now_timestamp_ms();
             return;
         }
         for sub in t.subtasks.iter_mut() {
             if delete_subtask_recursive(&mut sub.subtasks, sub_id) {
+                t.updated_at = now_timestamp_ms();
                 break;
             }
         }
@@ -285,7 +318,9 @@ pub fn update_subtask_priority_recursive(subtasks: &mut Vec<TodoSubtask>, sub_id
 
 pub fn update_subtask_priority_in_task(ts: &mut Vec<TodoTask>, task_id: &str, sub_id: &str, new_pri: Priority) {
     if let Some(t) = ts.iter_mut().find(|x| x.id == task_id) {
-        update_subtask_priority_recursive(&mut t.subtasks, sub_id, new_pri);
+        if update_subtask_priority_recursive(&mut t.subtasks, sub_id, new_pri) {
+            t.updated_at = now_timestamp_ms();
+        }
     }
 }
 
@@ -304,7 +339,9 @@ pub fn update_subtask_due_date_recursive(subtasks: &mut Vec<TodoSubtask>, sub_id
 
 pub fn update_subtask_due_date_in_task(ts: &mut Vec<TodoTask>, task_id: &str, sub_id: &str, new_due: Option<chrono::NaiveDate>) {
     if let Some(t) = ts.iter_mut().find(|x| x.id == task_id) {
-        update_subtask_due_date_recursive(&mut t.subtasks, sub_id, new_due);
+        if update_subtask_due_date_recursive(&mut t.subtasks, sub_id, new_due) {
+            t.updated_at = now_timestamp_ms();
+        }
     }
 }
 
@@ -751,6 +788,8 @@ pub struct TodoTask {
     pub icon: String,
     #[serde(default)]
     pub collapsed: bool,
+    #[serde(default)]
+    pub updated_at: i64,
 }
 
 pub fn load_or_default_tasks() -> Vec<TodoTask> {
@@ -766,16 +805,22 @@ pub fn load_or_default_tasks() -> Vec<TodoTask> {
         }
     }
     let today = chrono::Local::now().date_naive();
+    default_sample_tasks(today)
+}
+
+pub fn default_sample_tasks(today: chrono::NaiveDate) -> Vec<TodoTask> {
+    // Fixed IDs prevent duplicate sample tasks across machines on Drive sync.
+    // updated_at: 0 ensures untouched sample defaults never overwrite edited cloud copies.
     vec![
         TodoTask {
-            id: uuid::Uuid::new_v4().to_string(),
+            id: "sample-build-website".to_string(),
             title: "Build Website".to_string(),
             description: "A complete website with modern design and authentication".to_string(),
             completed: false,
             subtasks: vec![
-                TodoSubtask { id: uuid::Uuid::new_v4().to_string(), title: "Design Homepage".to_string(), completed: true, priority: Priority::Medium, due_date: Some(today), subtasks: vec![] },
-                TodoSubtask { id: uuid::Uuid::new_v4().to_string(), title: "Implement Authentication".to_string(), completed: true, priority: Priority::High, due_date: Some(today), subtasks: vec![] },
-                TodoSubtask { id: uuid::Uuid::new_v4().to_string(), title: "Build Dashboard UI".to_string(), completed: false, priority: Priority::Medium, due_date: Some(today), subtasks: vec![] },
+                TodoSubtask { id: "sample-build-website-sub-design-homepage".to_string(), title: "Design Homepage".to_string(), completed: true, priority: Priority::Medium, due_date: Some(today), subtasks: vec![] },
+                TodoSubtask { id: "sample-build-website-sub-implement-auth".to_string(), title: "Implement Authentication".to_string(), completed: true, priority: Priority::High, due_date: Some(today), subtasks: vec![] },
+                TodoSubtask { id: "sample-build-website-sub-build-dashboard-ui".to_string(), title: "Build Dashboard UI".to_string(), completed: false, priority: Priority::Medium, due_date: Some(today), subtasks: vec![] },
             ],
             created_date: today,
             due_date: Some(today),
@@ -784,9 +829,10 @@ pub fn load_or_default_tasks() -> Vec<TodoTask> {
             notes: "Build a modern, responsive website with authentication and todo functionality.".to_string(),
             icon: "💻".to_string(),
             collapsed: false,
+            updated_at: 0,
         },
         TodoTask {
-            id: uuid::Uuid::new_v4().to_string(),
+            id: "sample-write-project-docs".to_string(),
             title: "Write Project Documentation".to_string(),
             description: "Technical and user documentation".to_string(),
             completed: false,
@@ -798,16 +844,17 @@ pub fn load_or_default_tasks() -> Vec<TodoTask> {
             notes: "".to_string(),
             icon: "📄".to_string(),
             collapsed: false,
+            updated_at: 0,
         },
         TodoTask {
-            id: uuid::Uuid::new_v4().to_string(),
+            id: "sample-plan-vacation-trip".to_string(),
             title: "Plan Vacation Trip".to_string(),
             description: "Family vacation to Japan".to_string(),
             completed: false,
             subtasks: vec![
-                TodoSubtask { id: uuid::Uuid::new_v4().to_string(), title: "Research Destinations".to_string(), completed: true, priority: Priority::Low, due_date: Some(today + chrono::Duration::days(6)), subtasks: vec![] },
-                TodoSubtask { id: uuid::Uuid::new_v4().to_string(), title: "Book Flights".to_string(), completed: false, priority: Priority::Medium, due_date: Some(today + chrono::Duration::days(6)), subtasks: vec![] },
-                TodoSubtask { id: uuid::Uuid::new_v4().to_string(), title: "Book Hotels".to_string(), completed: false, priority: Priority::Medium, due_date: Some(today + chrono::Duration::days(7)), subtasks: vec![] },
+                TodoSubtask { id: "sample-plan-vacation-trip-sub-research-destinations".to_string(), title: "Research Destinations".to_string(), completed: true, priority: Priority::Low, due_date: Some(today + chrono::Duration::days(6)), subtasks: vec![] },
+                TodoSubtask { id: "sample-plan-vacation-trip-sub-book-flights".to_string(), title: "Book Flights".to_string(), completed: false, priority: Priority::Medium, due_date: Some(today + chrono::Duration::days(6)), subtasks: vec![] },
+                TodoSubtask { id: "sample-plan-vacation-trip-sub-book-hotels".to_string(), title: "Book Hotels".to_string(), completed: false, priority: Priority::Medium, due_date: Some(today + chrono::Duration::days(7)), subtasks: vec![] },
             ],
             created_date: today,
             due_date: Some(today + chrono::Duration::days(6)),
@@ -816,9 +863,10 @@ pub fn load_or_default_tasks() -> Vec<TodoTask> {
             notes: "Family trip planning to Tokyo and Kyoto.".to_string(),
             icon: "✈️".to_string(),
             collapsed: false,
+            updated_at: 0,
         },
         TodoTask {
-            id: uuid::Uuid::new_v4().to_string(),
+            id: "sample-setup-sync-engine".to_string(),
             title: "Setup Sync Engine".to_string(),
             description: "Google Drive integration and offline support".to_string(),
             completed: false,
@@ -830,9 +878,10 @@ pub fn load_or_default_tasks() -> Vec<TodoTask> {
             notes: "".to_string(),
             icon: "⚙️".to_string(),
             collapsed: false,
+            updated_at: 0,
         },
         TodoTask {
-            id: uuid::Uuid::new_v4().to_string(),
+            id: "sample-learn-rust-leptos".to_string(),
             title: "Learn Rust & Leptos".to_string(),
             description: "Build expertise in Rust and Leptos framework".to_string(),
             completed: false,
@@ -844,6 +893,7 @@ pub fn load_or_default_tasks() -> Vec<TodoTask> {
             notes: "".to_string(),
             icon: "📖".to_string(),
             collapsed: false,
+            updated_at: 0,
         },
     ]
 }
@@ -909,6 +959,7 @@ pub fn TaskList(
                     notes: String::new(),
                     icon: icn,
                     collapsed: false,
+                    updated_at: now_timestamp_ms(),
                 };
                 set_tasks.update(|ts| {
                     ts.push(new_t.clone());
@@ -925,6 +976,7 @@ pub fn TaskList(
         set_tasks.update(|ts| {
             if let Some(t) = ts.iter_mut().find(|x| x.id == id) {
                 t.completed = !t.completed;
+                t.updated_at = now_timestamp_ms();
             }
             save_to_local_storage(ts);
         });
@@ -942,6 +994,7 @@ pub fn TaskList(
         set_tasks.update(|ts| {
             if let Some(t) = ts.iter_mut().find(|x| x.id == id) {
                 t.collapsed = !t.collapsed;
+                t.updated_at = now_timestamp_ms();
             }
             save_to_local_storage(ts);
         });
@@ -950,7 +1003,9 @@ pub fn TaskList(
     let toggle_subtask = move |parent_id: String, sub_id: String| {
         set_tasks.update(|ts| {
             if let Some(t) = ts.iter_mut().find(|x| x.id == parent_id) {
-                toggle_subtask_recursive(&mut t.subtasks, &sub_id);
+                if toggle_subtask_recursive(&mut t.subtasks, &sub_id) {
+                    t.updated_at = now_timestamp_ms();
+                }
             }
             save_to_local_storage(ts);
         });
@@ -1531,5 +1586,86 @@ mod tests {
         let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 14).unwrap();
         let res = parse_bulk_tasks(input, today, Priority::Medium, "📝".to_string());
         assert!(res.is_err());
+    }
+
+    #[test]
+    fn test_default_sample_tasks_have_fixed_ids_and_zero_timestamp() {
+        let day1 = chrono::NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        let day2 = chrono::NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+        let s1 = default_sample_tasks(day1);
+        let s2 = default_sample_tasks(day2);
+        assert_eq!(s1.len(), s2.len());
+        for (a, b) in s1.iter().zip(s2.iter()) {
+            assert_eq!(a.id, b.id);
+            assert_eq!(a.updated_at, 0);
+            for (sa, sb) in a.subtasks.iter().zip(b.subtasks.iter()) {
+                assert_eq!(sa.id, sb.id);
+            }
+        }
+        let merged = merge_tasks(s1, s2);
+        assert_eq!(merged.len(), 5);
+    }
+
+    #[test]
+    fn test_merge_tasks_keeps_newer_local_subtask_completion() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+        let cloud_task = TodoTask {
+            id: "task-hello".to_string(),
+            title: "Hello Task".to_string(),
+            description: String::new(),
+            completed: false,
+            subtasks: vec![TodoSubtask {
+                id: "sub-1".to_string(),
+                title: "subtask".to_string(),
+                completed: false,
+                priority: Priority::Medium,
+                due_date: Some(today),
+                subtasks: vec![],
+            }],
+            created_date: today,
+            due_date: Some(today),
+            priority: Priority::Medium,
+            tags: vec![],
+            notes: String::new(),
+            icon: "📝".to_string(),
+            collapsed: false,
+            updated_at: 1000,
+        };
+        let mut local_task = cloud_task.clone();
+        local_task.subtasks[0].completed = true;
+        local_task.updated_at = 2000;
+
+        let merged = merge_tasks(vec![local_task], vec![cloud_task]);
+        assert_eq!(merged.len(), 1);
+        assert!(merged[0].subtasks[0].completed);
+        assert_eq!(merged[0].updated_at, 2000);
+    }
+
+    #[test]
+    fn test_merge_tasks_cloud_wins_when_newer_or_sample_untouched() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+        let local_sample = default_sample_tasks(today);
+        let mut cloud_sample = default_sample_tasks(today);
+        cloud_sample[0].subtasks[2].completed = true;
+        cloud_sample[0].updated_at = 5000;
+
+        let merged = merge_tasks(local_sample, cloud_sample);
+        assert_eq!(merged.len(), 5);
+        let build_web = merged.iter().find(|t| t.id == "sample-build-website").unwrap();
+        assert!(build_web.subtasks[2].completed);
+    }
+
+    #[test]
+    fn test_merge_tasks_legacy_json_without_updated_at() {
+        let json = r#"[{"id":"legacy-1","title":"Old","description":"","completed":false,"subtasks":[],"created_date":"2026-12-01","due_date":null,"priority":"Medium","tags":[],"notes":"","icon":"📝"}]"#;
+        let cloud: Vec<TodoTask> = serde_json::from_str(json).unwrap();
+        assert_eq!(cloud[0].updated_at, 0);
+
+        let mut local = cloud.clone();
+        local[0].completed = true;
+        local[0].updated_at = 100;
+
+        let merged = merge_tasks(local, cloud);
+        assert!(merged[0].completed);
     }
 }

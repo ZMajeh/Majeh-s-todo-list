@@ -252,16 +252,7 @@ pub fn DashboardPage() -> impl IntoView {
             sync_status.1.set("Merging local and cloud data...".to_string());
 
             let local_tasks = tasks_read.get_untracked();
-            let mut merged_map = std::collections::HashMap::new();
-            for t in local_tasks {
-                merged_map.insert(t.id.clone(), t);
-            }
-            // Cloud tasks take precedence so updates from Drive reflect locally
-            for t in cloud_tasks {
-                merged_map.insert(t.id.clone(), t);
-            }
-            let mut merged_tasks: Vec<TodoTask> = merged_map.into_values().collect();
-            merged_tasks.sort_by(|a, b| b.created_date.cmp(&a.created_date));
+            let merged_tasks = crate::components::task_list::merge_tasks(local_tasks, cloud_tasks);
 
             let json_data = match serde_json::to_string(&merged_tasks) {
                 Ok(j) => j,
@@ -275,6 +266,9 @@ pub fn DashboardPage() -> impl IntoView {
             };
 
             tasks_signal.set(merged_tasks.clone());
+            if let Some(sel) = selected_task.0.get_untracked() {
+                selected_task.1.set(merged_tasks.iter().find(|t| t.id == sel.id).cloned());
+            }
             crate::components::task_list::save_to_local_storage(&merged_tasks);
 
             sync_progress.1.set(90);
@@ -894,6 +888,7 @@ pub fn DashboardPage() -> impl IntoView {
                             tasks.1.update(|ts| {
                                 if let Some(task) = ts.iter_mut().find(|x| x.id == id) {
                                     task.icon = next_icon;
+                                    task.updated_at = crate::components::task_list::now_timestamp_ms();
                                 }
                                 if let Some(window) = web_sys::window() {
                                     if let Ok(Some(storage)) = window.local_storage() {
@@ -921,6 +916,7 @@ pub fn DashboardPage() -> impl IntoView {
                             tasks.1.update(|ts| {
                                 if let Some(task) = ts.iter_mut().find(|x| x.id == id) {
                                     task.priority = next_pri;
+                                    task.updated_at = crate::components::task_list::now_timestamp_ms();
                                 }
                                 if let Some(window) = web_sys::window() {
                                     if let Ok(Some(storage)) = window.local_storage() {
@@ -943,6 +939,7 @@ pub fn DashboardPage() -> impl IntoView {
                             tasks.1.update(|ts| {
                                 if let Some(task) = ts.iter_mut().find(|x| x.id == id) {
                                     task.due_date = None;
+                                    task.updated_at = crate::components::task_list::now_timestamp_ms();
                                 }
                                 if let Some(window) = web_sys::window() {
                                     if let Ok(Some(storage)) = window.local_storage() {
@@ -965,6 +962,7 @@ pub fn DashboardPage() -> impl IntoView {
                             tasks.1.update(|ts| {
                                 if let Some(task) = ts.iter_mut().find(|x| x.id == id) {
                                     task.tags.retain(|tag| tag != &tag_to_rem);
+                                    task.updated_at = crate::components::task_list::now_timestamp_ms();
                                 }
                                 if let Some(window) = web_sys::window() {
                                     if let Ok(Some(storage)) = window.local_storage() {
@@ -1012,6 +1010,7 @@ pub fn DashboardPage() -> impl IntoView {
                             tasks.1.update(|ts| {
                                 if let Some(task) = ts.iter_mut().find(|x| x.id == id) {
                                     task.notes = val.clone();
+                                    task.updated_at = crate::components::task_list::now_timestamp_ms();
                                 }
                                 if let Some(window) = web_sys::window() {
                                     if let Ok(Some(storage)) = window.local_storage() {
@@ -1044,6 +1043,7 @@ pub fn DashboardPage() -> impl IntoView {
                                         due_date: parent_due,
                                         subtasks: vec![],
                                     });
+                                    t.updated_at = crate::components::task_list::now_timestamp_ms();
                                 }
                                 if let Some(window) = web_sys::window() {
                                     if let Ok(Some(storage)) = window.local_storage() {
@@ -1083,6 +1083,7 @@ pub fn DashboardPage() -> impl IntoView {
                                                                 let mut cloned = t.clone();
                                                                 cloned.id = uuid::Uuid::new_v4().to_string();
                                                                 cloned.title = format!("{} (Copy)", cloned.title);
+                                                                cloned.updated_at = crate::components::task_list::now_timestamp_ms();
                                                                 ts.push(cloned);
                                                             }
                                                             if let Some(window) = web_sys::window() {
@@ -1221,7 +1222,9 @@ pub fn DashboardPage() -> impl IntoView {
                                             let toggle_subtask_cb = move |tid: String, sid: String| {
                                                 tasks.1.update(|ts| {
                                                     if let Some(t) = ts.iter_mut().find(|x| x.id == tid) {
-                                                        crate::components::task_list::toggle_subtask_recursive(&mut t.subtasks, &sid);
+                                                        if crate::components::task_list::toggle_subtask_recursive(&mut t.subtasks, &sid) {
+                                                            t.updated_at = crate::components::task_list::now_timestamp_ms();
+                                                        }
                                                     }
                                                     if let Some(window) = web_sys::window() {
                                                         if let Ok(Some(storage)) = window.local_storage() {
@@ -1405,6 +1408,7 @@ pub fn DashboardPage() -> impl IntoView {
                                                                 if let Some(t) = ts.iter_mut().find(|x| x.id == id) {
                                                                     if !t.tags.contains(&trimmed) {
                                                                         t.tags.push(trimmed);
+                                                                        t.updated_at = crate::components::task_list::now_timestamp_ms();
                                                                     }
                                                                 }
                                                                 if let Some(window) = web_sys::window() {

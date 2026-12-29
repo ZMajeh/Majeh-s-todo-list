@@ -4,14 +4,14 @@
 
 ## Session Started: 2026-11-15
 
-### Current Task: Fixed Google Drive 0-byte Sync Bug (Task 5)
+### Current Task: Switched OAuth to Implicit Token Flow (`response_type=token`)
 - Started at: 2026-12-30
-- Status: Code fixed & checked (`cargo check --target wasm32-unknown-unknown`, `cargo test` 4/4 pass); live Google Drive test pending user sign-in.
+- Status: Implemented & verifying (`cargo check --target wasm32-unknown-unknown`, `cargo test`).
 - Notes:
-  1. Switched `files.update` from `Request::put` -> `Request::patch` (`uploadType=media&fields=id,size`) in `majeh_todo/src/pages/dashboard.rs`.
-  2. Switched new-file creation to atomic `POST /upload/drive/v3/files?uploadType=multipart&fields=id,size`.
-  3. URL-encoded Drive search query (`spaces=drive`), added HTTP/error checks (401 token expiry, empty 0-byte download recovery, malformed JSON abort), and stopped false `"Sync complete!"` on failure.
-  4. Replaced `tasks_read.get()` w/ `get_untracked()` inside `spawn_local`, guarded serialization error.
+  1. Updated `GOOGLE_CLIENT_ID` in `majeh_todo/src/api/auth/mod.rs` to full `.apps.googleusercontent.com` ID (committed `4eaa742`).
+  2. Switched `login.rs` to `response_type=token` (`prompt=select_account`), removed `access_type=offline` and client secret input.
+  3. Updated `auth_callback.rs` to parse `#access_token` from URL hash, strip hash via `history.replace_state_with_url`, remove stale `google_client_secret`, check userinfo HTTP status, and drop fake `user@gmail.com` fallback.
+  4. Added `History` feature to `web-sys` in `Cargo.toml` and unit tests for hash fragment parsing.
 
 ### Detailed Task List (Progress Tracking)
 

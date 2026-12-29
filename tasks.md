@@ -31,3 +31,17 @@
   - URL-encoded search query, added `resp.ok()` + JSON/empty-body handling (repairs existing 0-byte file), and surfaced errors instead of false success.
   - Used `get_untracked()` in async sync task.
 
+## Task 6: Drive Sync Merge & Sample Task Deduplication (`924847b`)
+- [x] Add `#[serde(default)] pub updated_at: i64` to `TodoTask` (UTC epoch ms via `now_timestamp_ms()`) for backward-compatible last-write-wins merge.
+- [x] Implement `merge_tasks(local, cloud)` (`local.updated_at > cloud.updated_at` keeps local; tie/legacy `0` -> cloud wins; deterministic sort by `(created_date desc, id asc)`).
+- [x] Bump `updated_at` on all task/subtask create & mutation paths in `task_list.rs` and `dashboard.rs`.
+- [x] Switch `trigger_sync` to `merge_tasks` and refresh `selected_task` after merge.
+- [x] Replace random UUIDs in `load_or_default_tasks()` with fixed deterministic IDs via `default_sample_tasks(today)` (`updated_at: 0`).
+- [x] Add 4 unit tests; verify `cargo test` (`10/10`) and `cargo check --target wasm32-unknown-unknown`.
+- [x] Commit and push (`924847b`).
+- [ ] Rebuild & redeploy latest changes (`924847b`).
+- [ ] Pending testing: verify completing a subtask on machine 2 persists after sync and reflects on machine 1.
+- [ ] Pending testing: verify fresh machine sample tasks do not duplicate on sync (remove pre-existing old-UUID duplicates from Drive once).
+- [ ] Future follow-up: add deletion tombstones so deleted tasks do not re-pull on sync.
+
+

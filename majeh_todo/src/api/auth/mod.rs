@@ -1,5 +1,5 @@
 /// Google OAuth Client ID (public, can be embedded in the app)
-pub const GOOGLE_CLIENT_ID: &str = "816837125654-o1gp038ssrna485u40skhlbcgk4ppivt";
+pub const GOOGLE_CLIENT_ID: &str = "816837125654-o1gp038ssrna485u40skhlbcgk4ppivt.apps.googleusercontent.com";
 
 /// OAuth 2.0 endpoints
 pub const OAUTH_AUTHORIZE_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";

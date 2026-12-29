@@ -4,16 +4,14 @@
 
 ## Session Started: 2026-11-15
 
-### Current Task: All Features Completed & Verified
-- Started at: 2026-11-15
-- Status: Completed successfully ✅
-- Notes: 
-  1. Subtask & Sub-Subtask Tree Lines: Implemented L-elbow and vertical spine tree lines with `--depth` variables.
-  2. Settings & Static Subtask Visibility: Added checkbox in Settings view (`majeh_static_subtask_visible`) to toggle static vs hover visibility of subtask add buttons.
-  3. Main Task Collapse and Expand: Fully implemented collapse/expand carets for main tasks and subtasks, recursively hiding/showing children and description.
-  4. Subtask Due Date & Priority Alignment: Ensured proper grid column alignment across main tasks and subtasks for Due Date, Priority, Progress, and Actions.
-  5. Ellipsis (...) Delete Menu: Implemented LMB-triggered popup delete menu for main tasks, subtasks, and sub-subtasks with recursive deletion of descendants.
-  6. Build & Validation: Verified `cargo check`, `cargo test`, and `trunk build --release` (`✅ success`).
+### Current Task: Fixed Google Drive 0-byte Sync Bug (Task 5)
+- Started at: 2026-12-30
+- Status: Code fixed & checked (`cargo check --target wasm32-unknown-unknown`, `cargo test` 4/4 pass); live Google Drive test pending user sign-in.
+- Notes:
+  1. Switched `files.update` from `Request::put` -> `Request::patch` (`uploadType=media&fields=id,size`) in `majeh_todo/src/pages/dashboard.rs`.
+  2. Switched new-file creation to atomic `POST /upload/drive/v3/files?uploadType=multipart&fields=id,size`.
+  3. URL-encoded Drive search query (`spaces=drive`), added HTTP/error checks (401 token expiry, empty 0-byte download recovery, malformed JSON abort), and stopped false `"Sync complete!"` on failure.
+  4. Replaced `tasks_read.get()` w/ `get_untracked()` inside `spawn_local`, guarded serialization error.
 
 ### Detailed Task List (Progress Tracking)
 

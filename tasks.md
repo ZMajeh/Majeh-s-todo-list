@@ -23,3 +23,11 @@
   - Deleting a task deletes all its subtasks and nested descendants.
   - Deleting a subtask deletes all its sub-subtasks and nested descendants.
 - [x] Ensure state updates trigger re-renders and persist to `localStorage`.
+
+## Task 5: Google Drive Sync Bug (Scheduled for Tomorrow)
+- [x] Investigate and fix Google Drive sync issue where `majeh_todo_data.json` is created with 0 bytes upon syncing.
+  - Switched Drive v3 `files.update` from `PUT` -> `PATCH` (`uploadType=media`).
+  - Switched new file creation to atomic `multipart/related` upload (`uploadType=multipart`).
+  - URL-encoded search query, added `resp.ok()` + JSON/empty-body handling (repairs existing 0-byte file), and surfaced errors instead of false success.
+  - Used `get_untracked()` in async sync task.
+

@@ -142,58 +142,107 @@ pub fn DashboardPage() -> impl IntoView {
             sync_progress.1.set(30);
             sync_status.1.set("Searching cloud file on Google Drive...".to_string());
 
-            let search_url = "https://www.googleapis.com/drive/v3/files?q=name='majeh_todo_data.json' and trashed=false";
-            let search_res = Request::get(search_url)
+            let query = "name='majeh_todo_data.json' and trashed=false";
+            let encoded_query = js_sys::encode_uri_component(query)
+                .as_string()
+                .unwrap_or_else(|| query.to_string());
+            let search_url = format!(
+                "https://www.googleapis.com/drive/v3/files?q={}&spaces=drive&fields=files(id,name,size,modifiedTime)",
+                encoded_query
+            );
+            let search_resp = match Request::get(&search_url)
                 .header("Authorization", &format!("Bearer {}", token))
                 .send()
-                .await;
+                .await
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    web_sys::console::error_1(&wasm_bindgen::JsValue::from_str(&format!("Drive search error: {}", e)));
+                    sync_status.1.set(format!("Sync failed: network error while searching Drive ({})", e));
+                    gloo_timers::future::TimeoutFuture::new(3500).await;
+                    is_syncing.1.set(false);
+                    return;
+                }
+            };
+
+            if !search_resp.ok() {
+                let status = search_resp.status();
+                let err_body = search_resp.text().await.unwrap_or_default();
+                web_sys::console::error_1(&wasm_bindgen::JsValue::from_str(&format!("Drive search HTTP {}: {}", status, err_body)));
+                let msg = if status == 401 {
+                    "Sync failed: Google token expired. Please sign in again.".to_string()
+                } else {
+                    format!("Sync failed: Drive search error (HTTP {})", status)
+                };
+                sync_status.1.set(msg);
+                gloo_timers::future::TimeoutFuture::new(3500).await;
+                is_syncing.1.set(false);
+                return;
+            }
 
             let mut file_id: Option<String> = None;
-            let mut cloud_tasks: Vec<TodoTask> = Vec::new();
-
-            if let Ok(resp) = search_res {
-                if let Ok(json) = resp.json::<serde_json::Value>().await {
-                    if let Some(files) = json.get("files").and_then(|v| v.as_array()) {
-                        if let Some(file) = files.first() {
-                            if let Some(id) = file.get("id").and_then(|v| v.as_str()) {
-                                file_id = Some(id.to_string());
-                            }
+            if let Ok(json) = search_resp.json::<serde_json::Value>().await {
+                if let Some(files) = json.get("files").and_then(|v| v.as_array()) {
+                    if let Some(file) = files.first() {
+                        if let Some(id) = file.get("id").and_then(|v| v.as_str()) {
+                            file_id = Some(id.to_string());
                         }
                     }
                 }
             }
 
-            sync_progress.1.set(50);
-            sync_status.1.set("Downloading cloud changes...".to_string());
-
+            let mut cloud_tasks: Vec<TodoTask> = Vec::new();
             if let Some(ref fid) = file_id {
-                let download_url = &format!("https://www.googleapis.com/drive/v3/files/{}?alt=media", fid);
-                let download_res = Request::get(download_url)
+                sync_progress.1.set(50);
+                sync_status.1.set("Downloading cloud changes...".to_string());
+
+                let download_url = format!("https://www.googleapis.com/drive/v3/files/{}?alt=media", fid);
+                let download_resp = match Request::get(&download_url)
                     .header("Authorization", &format!("Bearer {}", token))
                     .send()
-                    .await;
-
-                if let Ok(resp) = download_res {
-                    if let Ok(tasks_json) = resp.json::<Vec<TodoTask>>().await {
-                        cloud_tasks = tasks_json;
+                    .await
+                {
+                    Ok(r) => r,
+                    Err(e) => {
+                        web_sys::console::error_1(&wasm_bindgen::JsValue::from_str(&format!("Drive download error: {}", e)));
+                        sync_status.1.set(format!("Sync failed: download error ({})", e));
+                        gloo_timers::future::TimeoutFuture::new(3500).await;
+                        is_syncing.1.set(false);
+                        return;
                     }
+                };
+
+                if !download_resp.ok() {
+                    let status = download_resp.status();
+                    let err_body = download_resp.text().await.unwrap_or_default();
+                    web_sys::console::error_1(&wasm_bindgen::JsValue::from_str(&format!("Drive download HTTP {}: {}", status, err_body)));
+                    sync_status.1.set(format!("Sync failed: Drive download error (HTTP {})", status));
+                    gloo_timers::future::TimeoutFuture::new(3500).await;
+                    is_syncing.1.set(false);
+                    return;
                 }
-            } else {
-                sync_status.1.set("Creating cloud sync file...".to_string());
-                let create_url = "https://www.googleapis.com/drive/v3/files";
-                let metadata = serde_json::json!({
-                    "name": "majeh_todo_data.json",
-                    "mimeType": "application/json"
-                });
-                if let Ok(req) = Request::post(create_url)
-                    .header("Authorization", &format!("Bearer {}", token))
-                    .header("Content-Type", "application/json")
-                    .body(metadata.to_string()) {
-                    if let Ok(resp) = req.send().await {
-                        if let Ok(json) = resp.json::<serde_json::Value>().await {
-                            if let Some(id) = json.get("id").and_then(|v| v.as_str()) {
-                                file_id = Some(id.to_string());
-                            }
+
+                let body_text = match download_resp.text().await {
+                    Ok(t) => t,
+                    Err(e) => {
+                        web_sys::console::error_1(&wasm_bindgen::JsValue::from_str(&format!("Drive read body error: {}", e)));
+                        sync_status.1.set(format!("Sync failed: could not read cloud file ({})", e));
+                        gloo_timers::future::TimeoutFuture::new(3500).await;
+                        is_syncing.1.set(false);
+                        return;
+                    }
+                };
+
+                // Existing 0-byte / empty file is treated as no cloud tasks so upload repairs it.
+                if !body_text.trim().is_empty() {
+                    match serde_json::from_str::<Vec<TodoTask>>(&body_text) {
+                        Ok(tasks_json) => cloud_tasks = tasks_json,
+                        Err(e) => {
+                            web_sys::console::error_1(&wasm_bindgen::JsValue::from_str(&format!("Drive JSON parse error: {}", e)));
+                            sync_status.1.set("Sync failed: invalid JSON in cloud file.".to_string());
+                            gloo_timers::future::TimeoutFuture::new(3500).await;
+                            is_syncing.1.set(false);
+                            return;
                         }
                     }
                 }
@@ -202,7 +251,7 @@ pub fn DashboardPage() -> impl IntoView {
             sync_progress.1.set(70);
             sync_status.1.set("Merging local and cloud data...".to_string());
 
-            let local_tasks = tasks_read.get();
+            let local_tasks = tasks_read.get_untracked();
             let mut merged_map = std::collections::HashMap::new();
             for t in local_tasks {
                 merged_map.insert(t.id.clone(), t);
@@ -214,28 +263,85 @@ pub fn DashboardPage() -> impl IntoView {
             let mut merged_tasks: Vec<TodoTask> = merged_map.into_values().collect();
             merged_tasks.sort_by(|a, b| b.created_date.cmp(&a.created_date));
 
+            let json_data = match serde_json::to_string(&merged_tasks) {
+                Ok(j) => j,
+                Err(e) => {
+                    web_sys::console::error_1(&wasm_bindgen::JsValue::from_str(&format!("Serialize tasks error: {}", e)));
+                    sync_status.1.set("Sync failed: could not serialize tasks.".to_string());
+                    gloo_timers::future::TimeoutFuture::new(3500).await;
+                    is_syncing.1.set(false);
+                    return;
+                }
+            };
+
             tasks_signal.set(merged_tasks.clone());
             crate::components::task_list::save_to_local_storage(&merged_tasks);
 
             sync_progress.1.set(90);
             sync_status.1.set("Uploading sync data to Google Drive...".to_string());
 
-            if let Some(ref fid) = file_id {
-                let upload_url = &format!("https://www.googleapis.com/upload/drive/v3/files/{}?uploadType=media", fid);
-                let json_data = serde_json::to_string(&merged_tasks).unwrap_or_default();
-                if let Ok(req) = Request::put(upload_url)
+            let upload_res = if let Some(ref fid) = file_id {
+                // Google Drive API v3 files.update requires PATCH (PUT returns 404/405 and leaves files at 0 bytes).
+                let upload_url = format!("https://www.googleapis.com/upload/drive/v3/files/{}?uploadType=media&fields=id,size", fid);
+                match Request::patch(&upload_url)
                     .header("Authorization", &format!("Bearer {}", token))
                     .header("Content-Type", "application/json")
-                    .body(json_data) {
-                    let _ = req.send().await;
+                    .body(json_data)
+                {
+                    Ok(req) => req.send().await,
+                    Err(e) => Err(e.into()),
+                }
+            } else {
+                // Create file + upload content atomically so a failed upload never leaves a 0-byte file.
+                let boundary = format!("majeh_boundary_{}", uuid::Uuid::new_v4());
+                let metadata = serde_json::json!({
+                    "name": "majeh_todo_data.json",
+                    "mimeType": "application/json"
+                });
+                let multipart_body = format!(
+                    "--{b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta}\r\n--{b}\r\nContent-Type: application/json\r\n\r\n{data}\r\n--{b}--",
+                    b = boundary,
+                    meta = metadata,
+                    data = json_data
+                );
+                let create_url = "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,size";
+                match Request::post(create_url)
+                    .header("Authorization", &format!("Bearer {}", token))
+                    .header("Content-Type", &format!("multipart/related; boundary={}", boundary))
+                    .body(multipart_body)
+                {
+                    Ok(req) => req.send().await,
+                    Err(e) => Err(e.into()),
+                }
+            };
+
+            match upload_res {
+                Ok(resp) if resp.ok() => {
+                    sync_progress.1.set(100);
+                    sync_status.1.set("Sync complete! Cloud updates reflected locally.".to_string());
+                    gloo_timers::future::TimeoutFuture::new(1500).await;
+                    is_syncing.1.set(false);
+                }
+                Ok(resp) => {
+                    let status = resp.status();
+                    let err_body = resp.text().await.unwrap_or_default();
+                    web_sys::console::error_1(&wasm_bindgen::JsValue::from_str(&format!("Drive upload HTTP {}: {}", status, err_body)));
+                    let msg = if status == 401 {
+                        "Sync failed: Google token expired. Please sign in again.".to_string()
+                    } else {
+                        format!("Sync failed: Drive upload error (HTTP {})", status)
+                    };
+                    sync_status.1.set(msg);
+                    gloo_timers::future::TimeoutFuture::new(3500).await;
+                    is_syncing.1.set(false);
+                }
+                Err(e) => {
+                    web_sys::console::error_1(&wasm_bindgen::JsValue::from_str(&format!("Drive upload error: {}", e)));
+                    sync_status.1.set(format!("Sync failed: upload error ({})", e));
+                    gloo_timers::future::TimeoutFuture::new(3500).await;
+                    is_syncing.1.set(false);
                 }
             }
-
-            sync_progress.1.set(100);
-            sync_status.1.set("Sync complete! Cloud updates reflected locally.".to_string());
-
-            gloo_timers::future::TimeoutFuture::new(1500).await;
-            is_syncing.1.set(false);
         });
     };
 
